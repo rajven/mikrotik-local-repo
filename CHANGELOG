@@ -1,3 +1,23 @@
+What's new (Mon Dec  7 22:15:02 MSK 2026):
+
+*) web: a "Device scripts" block in the admin panel opens a window (same style
+   as the changelog one) listing the *.rsc helper scripts installed into the
+   mirror directory, each with its size, date, md5 checksum, device URL and a
+   Download button.
+*) web: new html/mt-proxy/scripts.php under the authenticated /mt-proxy/
+   scope: ?action=list returns the *.rsc inventory as JSON (name, size, mtime,
+   md5 from the sidecar <name>.md5), ?action=download streams the script as an
+   attachment. Needed because the static /routeros/*.rsc URLs answer only to
+   RouterOS user agents, so an admin's browser got 403 there; the endpoint
+   validates the file name strictly (plain names only, no traversal, realpath
+   containment) and required no lighttpd changes.
+*) web: the device table is sortable: clicking Serial, Name, Model, Firmware
+   (ordered by the upgrade firmware), Comment, Allowed versions or Last seen
+   toggles ascending/descending with an arrow indicator. Firmware compares in
+   numeric version order (7.9.3 < 7.10.1 < 7.12 < 7.12.1), serials sort
+   naturally (HW2 < HW10), empty values always sink to the bottom, and the
+   bulk-selection state survives re-sorting.
+
 What's new (Mon Oct 26 21:10:00 UTC 2026) (follow-up):
 
 *) wget only: the synchronization scripts no longer use curl at all. The

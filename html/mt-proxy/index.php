@@ -198,6 +198,11 @@ $qs = $search !== '' ? '&q=' . urlencode($search) : '';
   table{width:100%;border-collapse:collapse;font-size:13px}
   th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--border);vertical-align:top}
   th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.5px}
+  th.sortable{cursor:pointer;user-select:none;white-space:nowrap}
+  th.sortable:hover{color:var(--text)}
+  th.sorted-asc,th.sorted-desc{color:var(--accent)}
+  th.sorted-asc::after{content:' ▲';font-size:10px}
+  th.sorted-desc::after{content:' ▼';font-size:10px}
   tr:hover td{background:rgba(56,189,248,.04)}
   tr.selected td{background:rgba(56,189,248,.09)}
   .mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
@@ -338,6 +343,13 @@ $qs = $search !== '' ? '&q=' . urlencode($search) : '';
     font-style: italic;
 }
 
+  /* Device scripts (*.rsc) window */
+  .script-row{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin-bottom:8px}
+  .script-info{min-width:0}
+  .script-name{font-family:ui-monospace,monospace;font-size:12px;font-weight:600;color:var(--accent)}
+  .script-meta{color:var(--muted);font-size:11px;line-height:1.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .script-actions{flex-shrink:0}
+
 </style>
 </head>
 <body>
@@ -391,15 +403,15 @@ $qs = $search !== '' ? '&q=' . urlencode($search) : '';
           <thead>
             <tr>
               <th class="cb-cell"><input type="checkbox" id="selectAll" title="Select all" onclick="toggleAll(this)"></th>
-              <th>Serial</th>
-              <th>Name</th>
-              <th>Model</th>
-              <th>Firmware</th>
+              <th class="sortable" data-key="serial">Serial</th>
+              <th class="sortable" data-key="name">Name</th>
+              <th class="sortable" data-key="model">Model</th>
+              <th class="sortable" data-key="upg" title="Sort by upgrade (upg) firmware">Firmware</th>
               <th>IP addresses</th>
-              <th>Comment</th>
-              <th>Allowed versions</th>
+              <th class="sortable" data-key="comment">Comment</th>
+              <th class="sortable" data-key="allowed">Allowed versions</th>
               <th>Src</th>
-              <th>Last seen</th>
+              <th class="sortable" data-key="lastseen">Last seen</th>
               <th></th>
             </tr>
           </thead>
@@ -411,7 +423,14 @@ $qs = $search !== '' ? '&q=' . urlencode($search) : '';
             $mismatch = ($bootFw !== '' && $upgFw !== '' && $bootFw !== $upgFw);
             $upToDate = ($upgFw !== '' && $newVer !== '' && $upgFw === $newVer);
           ?>
-            <tr data-id="<?= $d['id'] ?>">
+            <tr data-id="<?= $d['id'] ?>"
+                data-serial="<?= htmlspecialchars($d['serial']) ?>"
+                data-name="<?= htmlspecialchars($d['device_name']) ?>"
+                data-model="<?= htmlspecialchars($d['model']) ?>"
+                data-upg="<?= htmlspecialchars($upgFw) ?>"
+                data-comment="<?= htmlspecialchars($d['comment']) ?>"
+                data-allowed="<?= htmlspecialchars(implode(', ', $d['allowed_arr'])) ?>"
+                data-lastseen="<?= htmlspecialchars($d['last_seen_at']) ?>">
               <td class="cb-cell">
                 <input type="checkbox" class="dev-cb" value="<?= $d['id'] ?>"
                        data-serial="<?= htmlspecialchars($d['serial']) ?>"
@@ -562,6 +581,14 @@ $qs = $search !== '' ? '&q=' . urlencode($search) : '';
   <?php endforeach; ?>
 </div>
         <?php endif; ?>
+
+    <h2 style="margin-top:24px">Device scripts <span class="count" id="scriptsCount">&hellip;</span></h2>
+    <p style="color:var(--muted);font-size:12px;margin:0 0 12px">
+      Helper <span class="mono">*.rsc</span> scripts installed into the mirror
+      directory (<span class="mono">/routeros/&lt;name&gt;.rsc</span>). Those static URLs
+      answer only to RouterOS user agents, so download them here.
+    </p>
+    <button class="btn sec" type="button" onclick="showScripts()">Open scripts window</button>
     </div>
   </div>
 </div>
@@ -677,9 +704,79 @@ function closeChangelog() {
     document.getElementById('changelogModal').style.display = 'none';
 }
 
-// Close the changelog modal on Escape
+// ---- Device scripts (*.rsc) window --------------------------------------
+
+var scriptsList = null;
+
+function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+}
+
+function loadScripts() {
+    return fetch('scripts.php?action=list')
+        .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+        })
+        .then(function (list) {
+            scriptsList = list;
+            var badge = document.getElementById('scriptsCount');
+            if (badge) badge.textContent = list.length;
+            return list;
+        });
+}
+
+function renderScripts() {
+    var box = document.getElementById('scriptsContent');
+    if (!scriptsList || scriptsList.length === 0) {
+        box.innerHTML = '<div class="empty">No *.rsc files in the mirror directory yet</div>';
+        return;
+    }
+    box.innerHTML = scriptsList.map(function (f) {
+        var md5 = f.md5
+            ? ' &middot; md5 <span class="mono" title="' + f.md5 + '">' + f.md5.substr(0, 8) + '&hellip;</span>'
+            : '';
+        return '<div class="script-row">' +
+                 '<div class="script-info">' +
+                   '<div class="script-name">' + escHtml(f.name) + '</div>' +
+                   '<div class="script-meta">' + escHtml(f.size) + ' bytes &middot; ' +
+                     escHtml(f.mtime) + md5 + '</div>' +
+                   '<div class="script-meta">device URL: <span class="mono">/routeros/' +
+                     escHtml(f.name) + '</span></div>' +
+                 '</div>' +
+                 '<div class="script-actions">' +
+                   '<a class="btn sm" href="scripts.php?action=download&amp;file=' +
+                     encodeURIComponent(f.name) + '">Download</a>' +
+                 '</div>' +
+               '</div>';
+    }).join('');
+}
+
+function showScripts() {
+    document.getElementById('scriptsModal').style.display = 'flex';
+    var box = document.getElementById('scriptsContent');
+    if (scriptsList) {
+        renderScripts();
+        return;
+    }
+    box.innerHTML = '<div class="empty">Loading...</div>';
+    loadScripts().then(renderScripts).catch(function (err) {
+        box.innerHTML = '<div class="empty">Error loading scripts: ' + escHtml(err.message) + '</div>';
+    });
+}
+
+function closeScripts() {
+    document.getElementById('scriptsModal').style.display = 'none';
+}
+
+// Fill the count badge in the background; the window reuses the cached list.
+loadScripts().catch(function () {});
+
+// Close any modal on Escape
 document.addEventListener('keydown', function(e) {
-    if (e.key === 'Escape') closeChangelog();
+    if (e.key === 'Escape') { closeChangelog(); closeScripts(); }
 });
 
 (function () {
@@ -745,6 +842,59 @@ document.addEventListener('keydown', function(e) {
 
   refresh();
 })();
+
+// ---- Sortable device table ----------------------------------------------
+// Click a column header to toggle ascending/descending. Sorting is
+// client-side and only re-orders the existing <tr> nodes, so checkboxes and
+// the bulk selection state survive. Empty values always sink to the bottom.
+(function () {
+  var tbody = document.querySelector('tbody');
+  if (!tbody) return;
+
+  var state = { key: null, dir: 1 };
+
+  function strCmp(a, b) {
+    return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+  }
+
+  // Numeric-aware version compare: 6.49.19 < 7.9.3 < 7.10.1 < 7.12 < 7.12.1.
+  function versionCmp(a, b) {
+    var pa = String(a).split('.'), pb = String(b).split('.');
+    for (var i = 0; i < Math.max(pa.length, pb.length); i++) {
+      var x = parseInt(pa[i], 10) || 0, y = parseInt(pb[i], 10) || 0;
+      if (x !== y) return x < y ? -1 : 1;
+    }
+    return strCmp(a, b);
+  }
+
+  var comparators = {
+    serial: strCmp, name: strCmp, model: strCmp, upg: versionCmp,
+    comment: strCmp, allowed: strCmp, lastseen: strCmp
+  };
+
+  function sortRows(key, dir) {
+    var cmp = comparators[key] || strCmp;
+    var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr[data-id]'));
+    var filled = rows.filter(function (tr) { return tr.dataset[key] !== ''; });
+    var empty  = rows.filter(function (tr) { return tr.dataset[key] === ''; });
+    filled.sort(function (ra, rb) { return dir * cmp(ra.dataset[key], rb.dataset[key]); });
+    filled.concat(empty).forEach(function (tr) { tbody.appendChild(tr); });
+  }
+
+  document.querySelectorAll('th.sortable').forEach(function (th) {
+    th.addEventListener('click', function () {
+      var key = th.dataset.key;
+      state = (state.key === key) ? { key: key, dir: -state.dir } : { key: key, dir: 1 };
+      document.querySelectorAll('th.sortable').forEach(function (o) {
+        o.classList.remove('sorted-asc', 'sorted-desc');
+        o.removeAttribute('aria-sort');
+      });
+      th.classList.add(state.dir === 1 ? 'sorted-asc' : 'sorted-desc');
+      th.setAttribute('aria-sort', state.dir === 1 ? 'ascending' : 'descending');
+      sortRows(key, state.dir);
+    });
+  });
+})();
 </script>
 
 <div class="modal-bg" id="changelogModal" style="display:none"
@@ -756,6 +906,17 @@ document.addEventListener('keydown', function(e) {
         border:1px solid var(--border);color:var(--text)">Loading...</pre>
     <div class="row">
       <button class="btn sec" onclick="closeChangelog()">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="scriptsModal" style="display:none"
+     onclick="if(event.target===this)closeScripts()">
+  <div class="modal" style="max-width:720px;max-height:90vh">
+    <h3>Mirror scripts <span class="mono" style="color:var(--accent)">*.rsc</span></h3>
+    <div id="scriptsContent"><div class="empty">Loading...</div></div>
+    <div class="row">
+      <button class="btn sec" onclick="closeScripts()">Close</button>
     </div>
   </div>
 </div>
