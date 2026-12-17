@@ -48,6 +48,21 @@ A three-layer solution for fleets of MikroTik devices without Internet access
 Full documentation (bare-metal installation, policy engine internals,
 synchronization details, logging, troubleshooting): [docs/](docs/).
 
+## 🚫 What this project does not do (by design)
+
+The admin panel is an upgrade **policy gate**, not a fleet-management
+system. The project does not have — and will not have:
+
+- an "install this specific ROS version" action — the panel can only
+  **allow or deny** an upgrade to a current latest version, the device still
+  decides when to ask;
+- update-channel selection;
+- automatic updates of the updater script on devices — the mirror never
+  initiates anything toward a device.
+
+Everything else is done by the administrator manually, and that is
+deliberate.
+
 ## 🚀 Quick start (Docker)
 
 The published image is `rajven/mikrotik-local-repo:latest` (multi-arch:
