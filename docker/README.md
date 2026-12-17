@@ -1,123 +1,127 @@
-# mikrotik-local-repo в Docker
+# mikrotik-local-repo in Docker
 
-All-in-one-контейнер: lighttpd (эндпоинты устройств + веб-админка), PHP-FPM,
-bash-скрипты синхронизации, syslog-в-stdout и цикл синхронизации вместо cron.
-Код живёт в образе, всё состояние — в томе `/data`.
+An all-in-one container: lighttpd (device endpoints + web admin panel),
+PHP-FPM, bash synchronization scripts, syslog-to-stdout, and a synchronization
+loop instead of cron. The code lives in the image; all state lives in the
+`/data` volume.
 
 ```
 docker/
 ├── Dockerfile
 ├── compose.yaml
 ├── .env.example
-├── README.md               ← этот файл
-├── bin/entrypoint.sh       генерация конфигов, сиды, симлинки, запуск
-├── bin/sync-loop.sh        периодический sync_mikrotik_repo.sh
-├── bin/mt-auth-backend.sh  выбор auth-бэкенда lighttpd: htpasswd / LDAP
+├── README.md               ← this file
+├── bin/entrypoint.sh       config generation, seeds, symlinks, startup
+├── bin/sync-loop.sh        periodic sync_mikrotik_repo.sh
+├── bin/mt-auth-backend.sh  lighttpd auth backend selector: htpasswd / LDAP
 └── conf/
-    ├── lighttpd-mirror.conf  vhost: NEWEST*/force_update/warmup/админка/защита
+    ├── lighttpd-mirror.conf  vhost: NEWEST*/force_update/warmup/admin/protection
     ├── php-fpm-container.conf
     └── supervisord.conf.in
 ```
 
-## Быстрый старт
+## Quick start
 
-Каталог `docker/` кладётся в корень клонированного репозитория
-(контекст сборки — сам репозиторий):
+The `docker/` directory goes into the root of the cloned repository (the
+repository itself is the build context):
 
 ```
 git clone https://github.com/rajven/mikrotik-local-repo.git
 cd mikrotik-local-repo/docker
-cp .env.example .env                      # заполнить WARMUP_TOKEN, ADMIN_*
+cp .env.example .env                      # fill in WARMUP_TOKEN, ADMIN_*
 docker compose up -d --build
-docker compose logs -f                    # первый sync начнётся через ~90 c
+docker compose logs -f                    # the first sync starts after ~90 s
 ```
 
-Проверка:
+Smoke test:
 
 ```
 curl -i http://localhost/routeros/NEWEST7.stable      # X-Cache: MISS → HIT
 curl "http://localhost/routeros/force_update.php?new_version=7.24.5&serial=TEST&model=RB5009"
-# админка: http://localhost/mt-proxy/  (admin / ADMIN_PASSWORD)
+# admin panel: http://localhost/mt-proxy/  (admin / ADMIN_PASSWORD)
 ```
 
-Далее устройства направляются на хост-зеркало как и раньше — статическими
-DNS-записями `download.mikrotik.com` / `upgrade.mikrotik.com` → IP этого
-хоста (для сценария «устройства и хост в одной LAN за NAT» в compose есть
-закомментированный `network_mode: "host"`).
+Then point the devices at the mirror host as before — with static DNS records
+`download.mikrotik.com` / `upgrade.mikrotik.com` → this host's IP (for the
+"devices and host on the same LAN behind NAT" scenario, compose.yaml has a
+commented-out `network_mode: "host"`).
 
-## Что где живёт (bind-директория на хосте → `/data`)
+## What lives where (host bind directory → `/data`)
 
-Каталог задаётся в `.env` (или прямо в `compose.yaml`) переменной
-`MIRROR_DATA_DIR` и монтируется в контейнер как `/data`:
+The directory is set in `.env` (or directly in `compose.yaml`) via
+`MIRROR_DATA_DIR` and is mounted into the container as `/data`:
 
 ```yaml
-# compose.yaml (фрагмент)
+# compose.yaml (fragment)
     volumes:
       - ${MIRROR_DATA_DIR:-./data}:/data
-# или захардкодить:      - /srv/mikrotik-mirror:/data
+# or hard-code it:      - /srv/mikrotik-mirror:/data
 ```
 
-Относительный путь (`./data`) разрешается от каталога с compose-файлом, т.е.
-`mikrotik-local-repo/docker/data`; для продакшена лучше абсолютный —
-`MIRROR_DATA_DIR=/srv/mikrotik-mirror`.
+A relative path (`./data`) is resolved against the directory containing the
+compose file, i.e. `mikrotik-local-repo/docker/data`; for production an
+absolute one is better — `MIRROR_DATA_DIR=/srv/mikrotik-mirror`.
 
-| Путь в контейнере | (= `<MIRROR_DATA_DIR>/…`) | Содержимое |
+| Path in the container | (= `<MIRROR_DATA_DIR>/…`) | Contents |
 |---|---|---|
-| `/data/routeros` | `routeros/` | само зеркало, `*.version.cache`, winbox, `.rsc`-скрипты (с подставленным `SITE_URL`) и `.md5` для каждого из них (пересобирается на каждом старте) |
-| `/data/state` | `state/` | `mt_proxy.db` (+WAL) — вся политика и инвентарь |
+| `/data/routeros` | `routeros/` | the mirror itself, `*.version.cache`, winbox, `.rsc` scripts (with `SITE_URL` substituted) and an `.md5` for each of them (rebuilt on every start) |
+| `/data/state` | `state/` | `mt_proxy.db` (+WAL) — the entire policy and inventory |
 | `/data/config` | `config/` | `config.sh`, `mt_proxy_config.php`, `fullchain.pem`, `.htpasswd` |
 
-Права: каталоги создаёт entrypoint от root и отдаёт `www-data` (uid **33**);
-на хосте владелец будет `33:33` — это нормально, не «сломано».
-Перед переносом на другой хост: `chown -R 33:33 <каталог>`.
+Permissions: the entrypoint creates the directories as root and hands them to
+`www-data` (uid **33**); on the host the owner will show as `33:33` — that is
+normal, not "broken". Before moving to another host:
+`chown -R 33:33 <directory>`.
 
-**Резервная копия = копия каталога.** Остановить, стянуть, залить на новом
-хосте, поменять `MIRROR_DATA_DIR`, запустить:
+**A backup = a copy of the directory.** Stop the container, copy it out, put
+it on the new host, change `MIRROR_DATA_DIR`, start:
 
 ```
 docker compose stop
-cp -a /srv/mikrotik-mirror /backup/mikrotik-mirror.$(date +%F)   # или rsync -a
+cp -a /srv/mikrotik-mirror /backup/mikrotik-mirror.$(date +%F)   # or rsync -a
 ```
 
-Для live-бекапа БД без остановки тома: `sqlite3 <каталог>/state/mt_proxy.db
-".backup /backup/mt_proxy.$(date +%F).db"`, остальное (зеркало) — просто
-файлы.
+For a live DB backup without stopping the volume:
+`sqlite3 <directory>/state/mt_proxy.db ".backup /backup/mt_proxy.$(date +%F).db"`;
+the rest (the mirror) is just files.
 
-Возврат к именованному тому: в `compose.yaml` закомментировать bind-строку и
-раскомментировать `- mirror-data:/data` (блок `volumes:` снизу уже есть).
+To switch back to a named volume: in `compose.yaml` comment out the bind line
+and uncomment `- mirror-data:/data` (the `volumes:` block is already at the
+bottom).
 
-## Конфигурация: приоритет env vs файлы
+## Configuration: env vs files precedence
 
-- `SITE_URL` — адрес зеркала **для устройств** (их статический DNS указывает
-  на него). При каждом старте в `.rsc`-копиях зеркала:
-  `http(s)://SERVER_NAME` → **весь `SITE_URL` с его схемой** (т.е. устройство
-  всегда идёт ровно туда, куда настроено, даже в `install_updater.rsc` с
-  https-вариантом), одиночный `SERVER_NAME` → host[:port], а `SERVER_IP` в
-  `dns.rsc` → IPv4 (fallback — IPv6) из resolve (безуспешность — только
-  warning, плейсхолдер
-  остаётся; `ping` в образе нет, используется `getent`). Внутренний прогрев
-  кэша контейнер всегда делает в себя: `http://localhost`.
-- При **первом** старте entrypoint генерирует `/data/config/config.sh` и
-  `mt_proxy_config.php` из `WARMUP_TOKEN` и подменяет `TARGET_DIR` на
-  `/data/routeros`. Дальше env игнорируется — правятся файлы в томе (это
-  штатные файлы проекта, со всеми массивами версий/архитектур).
-- Чтобы применить новый env к существующему тому:
-  `docker compose exec mirror rm /data/config/config.sh` и `docker compose
-  up -d` (или отредактировать вручную).
-- Пароль админки: логин — `ADMIN_USER` (по умолчанию `admin`), пароль —
-  `ADMIN_PASSWORD`; оба применяются один раз при создании `.htpasswd`.
-  Без `ADMIN_PASSWORD` генерируется случайный и печатается в лог
-  контейнера. Альтернатива — готовый htpasswd-хеш в `ADMIN_PASSWORD_HASH`
-  (например, вывод `openssl passwd -apr1 '...'`). Сменить: удалить
-  `/data/config/.htpasswd` и перезапустить. Вместо файла бэкендом может
-  быть каталог LDAP — см. следующий раздел.
+- `SITE_URL` — the mirror address **for devices** (their static DNS points to
+  it). On every start, in the `.rsc` copies in the mirror:
+  `http(s)://SERVER_NAME` → **the whole `SITE_URL` including its scheme**
+  (i.e. a device always goes exactly where it is configured, even in the
+  https-variant `install_updater.rsc`), a bare `SERVER_NAME` → host[:port],
+  and `SERVER_IP` in `dns.rsc` → IPv4 (fallback: IPv6) from name resolution
+  (failure is only a warning, the placeholder stays; the image has no `ping`,
+  `getent` is used instead). The container's internal cache warm-up always
+  targets itself: `http://localhost`.
+- On the **first** start the entrypoint generates `/data/config/config.sh`
+  and `mt_proxy_config.php` from `WARMUP_TOKEN` and rewrites `TARGET_DIR` to
+  `/data/routeros`. From then on the env is ignored — edit the files in the
+  volume (they are the project's regular files, with all the
+  version/architecture arrays).
+- To apply a new env to an existing volume:
+  `docker compose exec mirror rm /data/config/config.sh` followed by
+  `docker compose up -d` (or edit the file manually).
+- Admin panel password: the login is `ADMIN_USER` (default `admin`), the
+  password is `ADMIN_PASSWORD`; both are applied once, when `.htpasswd` is
+  created. Without `ADMIN_PASSWORD` a random one is generated and printed to
+  the container log. Alternative: a ready htpasswd hash in
+  `ADMIN_PASSWORD_HASH` (e.g. the output of `openssl passwd -apr1 '...'`).
+  To change it: delete `/data/config/.htpasswd` and restart. Instead of the
+  file, the backend can be an LDAP directory — see the next section.
 
-## LDAP-авторизация админки (опционально)
+## LDAP authentication for the admin panel (optional)
 
-Базовый режим — Basic Auth по файлу `/data/config/.htpasswd`. Если в сети
-есть каталог (Active Directory, OpenLDAP, FreeIPA), админку можно
-переключить на него переменными окружения — правка конфигов и пересборка
-образа не нужны, всё включается в `.env`:
+The basic mode is Basic Auth against the `/data/config/.htpasswd` file. If
+the network has a directory (Active Directory, OpenLDAP, FreeIPA), the admin
+panel can be switched to it with environment variables — no config edits or
+image rebuild needed, everything is enabled in `.env`:
 
 ```
 MT_LDAP_AUTH=1
@@ -128,206 +132,216 @@ MT_LDAP_BIND_PASSWORD=svc-account-password
 MT_LDAP_FILTER=(&(sAMAccountName=?)(memberOf=CN=mikrotik-admins,OU=groups,DC=corp,DC=example,DC=com))
 ```
 
-Как это работает: lighttpd в образе несёт `mod_authn_ldap` (пакет
-`lighttpd-modules-ldap`), а конфиг берёт auth-бэкенд и правила `auth.require`
-из скрипта `bin/mt-auth-backend.sh` через `include_shell`. При `MT_LDAP_AUTH=1`
-скрипт печатает LDAP-блок (`auth.backend = "ldap"`, hostname/base-dn/bind-dn/
-bind-pw/filter) и условный блок `$HTTP["url"]` с `auth.require` — `valid-user`
-либо `group=…`-правила (см. «Ограничение группой» ниже); при 0 — прежний
-htpasswd с тем же `valid-user`. Ошибки конфигурации (не задан
-`MT_LDAP_URL`/`MT_LDAP_BASE_DN`, схема не `ldap(s)://`, пароль без
-bind-dn, фильтр без `?`, непечатаемые символы в значениях, пустой DN в
-`REQUIRE_GROUP`) роняют `lighttpd -tt` на старте контейнера с явным
-сообщением — контейнер не стартует молча с бракованным конфигом.
+How it works: the image's lighttpd carries `mod_authn_ldap` (the
+`lighttpd-modules-ldap` package), and the config takes the auth backend and
+the `auth.require` rules from the `bin/mt-auth-backend.sh` script via
+`include_shell`. With `MT_LDAP_AUTH=1` the script prints an LDAP block
+(`auth.backend = "ldap"`, hostname/base-dn/bind-dn/bind-pw/filter) and a
+conditional `$HTTP["url"]` block with `auth.require` — `valid-user` or
+`group=…` rules (see "Group restriction" below); with 0 — the same htpasswd
+as before with the same `valid-user`. Configuration errors (missing
+`MT_LDAP_URL`/`MT_LDAP_BASE_DN`, a scheme that is not `ldap(s)://`, a
+password without bind-dn, a filter without `?`, non-printable characters in
+values, an empty DN in `REQUIRE_GROUP`) make `lighttpd -tt` fail at container
+start with an explicit message — the container never starts silently with a
+broken config.
 
-Семантика переменных:
+Variable semantics:
 
-| Переменная | Смысл | По умолчанию |
+| Variable | Meaning | Default |
 |---|---|---|
-| `MT_LDAP_AUTH` | `1` — LDAP-бэкенд, `0`/не задана — htpasswd | `0` |
-| `MT_LDAP_URL` | `ldap://host:389` или `ldaps://host:636` | — (обязательна при LDAP) |
-| `MT_LDAP_BASE_DN` | база поиска пользователей | — (обязательна при LDAP) |
-| `MT_LDAP_BIND_DN` | DN сервисной учётки для поиска; пусто — anonymous bind | пусто |
-| `MT_LDAP_BIND_PASSWORD` | пароль сервисной учётки (только с `BIND_DN`) | пусто |
-| `MT_LDAP_FILTER` | фильтр поиска, `?` = логин (lighttpd экранирует LDAP-спецсимволы); AD: `(&(sAMAccountName=?)(memberOf=CN=…))`, OpenLDAP: `(uid=?)` | `(uid=?)` |
-| `MT_LDAP_STARTTLS` | `1` — `auth.backend.ldap.starttls = "enable"` для `ldap://` | `0` |
-| `MT_LDAP_CA_CERT` | путь к CA-сертификату **внутри контейнера** для самоподписанного ldaps/STARTTLS (файл монтируется, например, в `/data/config/ldap-ca.pem`); уходит и в `auth.backend.ldap.ca-file` (lighttpd), и в `TLS_CACERT` `/etc/ldap/ldap.conf` (libldap/php-ldap) | пусто |
-| `MT_LDAP_TLS_REQCERT` | проверка серверного сертификата каталога в `/etc/ldap/ldap.conf`: `never`/`allow`/`try`/`demand`/`hard`; `never` — типовой вариант для контроллера домена с самоподписанным сертом | пусто (дефолт libldap — `demand`) |
-| `MT_LDAP_REQUIRE_GROUP` | ограничить админку членством в группе: DN группы, несколько — через `\|` (`dn1\|dn2`); светится как `require => "group=…"` и проверяется нативно mod_authn_ldap | пусто (`valid-user`) |
-| `MT_LDAP_GROUP_MEMBER` | атрибут членства для проверки групп: `member` — сравнение с DN пользователя (groupOfNames/groupOfUniqueNames), `memberUid` — с логином (posixGroup) | `member` |
+| `MT_LDAP_AUTH` | `1` — LDAP backend, `0`/unset — htpasswd | `0` |
+| `MT_LDAP_URL` | `ldap://host:389` or `ldaps://host:636` | — (required for LDAP) |
+| `MT_LDAP_BASE_DN` | user search base | — (required for LDAP) |
+| `MT_LDAP_BIND_DN` | DN of the service account used for searching; empty — anonymous bind | empty |
+| `MT_LDAP_BIND_PASSWORD` | service account password (only with `BIND_DN`) | empty |
+| `MT_LDAP_FILTER` | search filter, `?` = login (lighttpd escapes LDAP special characters); AD: `(&(sAMAccountName=?)(memberOf=CN=…))`, OpenLDAP: `(uid=?)` | `(uid=?)` |
+| `MT_LDAP_STARTTLS` | `1` — sets `auth.backend.ldap.starttls = "enable"` for `ldap://` | `0` |
+| `MT_LDAP_CA_CERT` | path to a CA certificate **inside the container** for self-signed ldaps/STARTTLS (mount the file, e.g. to `/data/config/ldap-ca.pem`); goes both into `auth.backend.ldap.ca-file` (lighttpd) and into `TLS_CACERT` in `/etc/ldap/ldap.conf` (libldap/php-ldap) | empty |
+| `MT_LDAP_TLS_REQCERT` | verification of the directory's server certificate in `/etc/ldap/ldap.conf`: `never`/`allow`/`try`/`demand`/`hard`; `never` is the typical choice for a domain controller with a self-signed certificate | empty (libldap default is `demand`) |
+| `MT_LDAP_REQUIRE_GROUP` | restrict the admin panel to group membership: a group DN, several separated by `\|` (`dn1\|dn2`); rendered as `require => "group=…"` and verified natively by mod_authn_ldap | empty (`valid-user`) |
+| `MT_LDAP_GROUP_MEMBER` | membership attribute for group checks: `member` — compared against the user's DN (groupOfNames/groupOfUniqueNames), `memberUid` — against the login (posixGroup) | `member` |
 
-### Ограничение группой
+### Group restriction
 
-Есть два механизма, и выбор зависит от того, **где каталог хранит
-членство**:
+There are two mechanisms, and the choice depends on **where the directory
+stores membership**:
 
-1. **Атрибут на записи пользователя** (AD `memberOf`, FreeIPA, OpenLDAP с
-   включённым memberof-оверлеем) — тогда группа кладётся в поисковый
-   фильтр: `MT_LDAP_FILTER=(&(sAMAccountName=?)(memberOf=CN=mikrotik-admins,OU=groups,DC=corp,DC=example,DC=com))`.
-2. **Атрибут на записи группы** (groupOfNames/groupOfUniqueNames с
-   `member: <DN пользователя>`, posixGroup с `memberUid: <логин>`) — такой
-   поиск **невозможно** выразить фильтром по пользователю; используется
-   нативная проверка mod_authn_ldap:
+1. **An attribute on the user entry** (AD `memberOf`, FreeIPA, OpenLDAP with
+   the memberof overlay enabled) — then the group goes into the search
+   filter:
+   `MT_LDAP_FILTER=(&(sAMAccountName=?)(memberOf=CN=mikrotik-admins,OU=groups,DC=corp,DC=example,DC=com))`.
+2. **An attribute on the group entry** (groupOfNames/groupOfUniqueNames with
+   `member: <user DN>`, posixGroup with `memberUid: <login>`) — such a lookup
+   **cannot** be expressed as a filter on the user; the native
+   mod_authn_ldap check is used instead:
    `MT_LDAP_REQUIRE_GROUP=cn=core_admin,ou=Groups,dc=example,dc=org`.
-   На проводе lighttpd после успешной аутентификации пользователя ищет
-   `(member=<DN пользователя>)` с базой ровно на DN группы (для
-   `MT_LDAP_GROUP_MEMBER=memberUid` — `(memberUid=<логин>)`); попадание
-   поиска решает доступ. Несколько групп: `dn1|dn2` — достаточно попадания
-   в любую.
+   On the wire, lighttpd — after the user authenticates successfully —
+   searches for `(member=<user DN>)` with the base exactly at the group DN
+   (for `MT_LDAP_GROUP_MEMBER=memberUid` — `(memberUid=<login>)`); a search
+   hit grants access. Several groups: `dn1|dn2` — a hit in any one is enough.
 
-Проверить свой каталог перед настройкой можно ldapsearch-ем сервисной
-учёткой:
+Before configuring anything you can probe your directory with ldapsearch as
+the service account:
 
 ```sh
-# что хранится у пользователя (есть ли memberOf/group?)
+# what the user entry stores (is there memberOf/group?)
 ldapsearch -x -H ldap://ldap.example.org:389 \
   -D 'cn=wiki,ou=SpecialUsers,dc=example,dc=org' -w 'password' \
   -b 'OU=Users,DC=example,DC=org' '(cn=roman)' dn memberOf group
-# что хранится в записи группы (member или memberUid?)
+# what the group entry stores (member or memberUid?)
 ldapsearch -x -H ldap://ldap.example.org:389 \
   -D 'cn=wiki,ou=SpecialUsers,dc=example,dc=org' -w 'password' \
   -b 'cn=core_admin,ou=Groups,dc=example,dc=org' '(objectClass=*)' member memberUid
 ```
 
-Если у пользователя атрибута нет, а в группе лежит `member:` — это вариант 2
-(`MT_LDAP_REQUIRE_GROUP`); если в группе `memberUid:` — вариант 2 с
-`MT_LDAP_GROUP_MEMBER=memberUid`; если у пользователя есть `memberOf:` —
-вариант 1 (фильтр). Иммутабельная проверка: попытка не-члена группы даёт
-«password doesn't match» в логах lighttpd — то же сообщение, что и при
-неверном пароле; разделять их удобно по wire-логу каталога.
+If the user has no such attribute but the group carries `member:` — that is
+variant 2 (`MT_LDAP_REQUIRE_GROUP`); if the group carries `memberUid:` —
+variant 2 with `MT_LDAP_GROUP_MEMBER=memberUid`; if the user has `memberOf:`
+— variant 1 (the filter). One unchangeable behavior to be aware of: a
+group non-member's attempt logs `password doesn't match` in lighttpd — the
+same message as for a wrong password; telling them apart is easiest via the
+directory's wire log.
 
 ### `/etc/ldap/ldap.conf` (libldap)
 
-TLS-поведение каталога на стороне libldap управляется системным
-`/etc/ldap/ldap.conf`: у `mod_authn_ldap` нет своей директивы для
-`TLS_REQCERT`, а `php-ldap` читает тот же файл. Entrypoint управляет им на
-**каждом** старте:
+libldap's TLS behavior for the directory is governed by the system-wide
+`/etc/ldap/ldap.conf`: mod_authn_ldap has no directive of its own for
+`TLS_REQCERT`, and php-ldap reads the same file. The entrypoint manages it on
+**every** start:
 
-- `/data/config/ldap.conf` существует → ставится как `/etc/ldap/ldap.conf`
-  как есть (полный ручной контроль: `TLS_REQCERT`, `TLS_CACERT`, `BASE`,
-  `URI`, …; файл на томе — переживает рестарты и обновления образа);
-- иначе генерируется из env: `MT_LDAP_TLS_REQCERT` → строка `TLS_REQCERT`,
-  `MT_LDAP_CA_CERT` → строка `TLS_CACERT` (остальное — закомментированные
-  дефолты Debian). Заголовок файла напоминает, как его перехватить вручную.
+- `/data/config/ldap.conf` exists → it is installed as `/etc/ldap/ldap.conf`
+  as is (full manual control: `TLS_REQCERT`, `TLS_CACERT`, `BASE`, `URI`, …;
+  the file lives on the volume and survives restarts and image updates);
+- otherwise it is generated from env: `MT_LDAP_TLS_REQCERT` → a
+  `TLS_REQCERT` line, `MT_LDAP_CA_CERT` → a `TLS_CACERT` line (the rest is
+  Debian's commented defaults). The file header reminds you how to take it
+  over manually.
 
-Типовой сценарий — контроллер домена с самоподписанным сертификатом, когда
-свой CA некуда положить:
+The typical scenario is a domain controller with a self-signed certificate
+when you have nowhere to put your own CA:
 
 ```
 MT_LDAP_TLS_REQCERT=never
 ```
 
-Штатные значения: `never` (без проверки), `allow` (проверять, но при ошибке
-продолжить), `try`/`demand`/`hard` (проверять; отличаются поведением без
-сертификата сервера). `never` отключает защиту от MITM на пути к каталогу —
-entrypoint печатает об этом WARNING в лог; для продакшена предпочтительнее
-`MT_LDAP_CA_CERT` со своим CA и дефолтная проверка. Недопустимое значение
-`MT_LDAP_TLS_REQCERT` останавливает старт контейнера с явной ошибкой.
+Valid values: `never` (no verification), `allow` (verify, but continue on
+error), `try`/`demand`/`hard` (verify; they differ in behavior when the
+server certificate is absent). `never` disables MITM protection on the path
+to the directory — the entrypoint prints a WARNING about it to the log; for
+production, `MT_LDAP_CA_CERT` with your own CA plus the default verification
+is preferred. An invalid `MT_LDAP_TLS_REQCERT` value stops the container
+start with an explicit error.
 
-Смена бэкенда применяется на рестарте контейнера: `docker compose up -d`
-после правки `.env`. Пароль сервисной учётки передаётся через env
-(как и `ADMIN_PASSWORD`) — в лог он не печатается; файл `.htpasswd` при
-включённом LDAP продолжит создаваться и остаётся рабочим фолбэком, если
-переменные убрать. Пустой пароль при бинде lighttpd отвергает
-принудительно (`allow-empty-pw = "disable"`); группа-членство фильтром
-`memberOf` — штатный способ дать доступ только нужной группе; поиск идёт
-под сервисной учёткой, а не под логином пользователя. Недоступный каталог
-не даёт ни обхода авторизации, ни падения веб-сервера: lighttpd закрывает
-запрос (fail-closed; в логе `ldap_sasl_bind_s(): Can't contact LDAP server`).
-`php-ldap` в образе установлен на будущее (если авторизация LDAP
-понадобится и в коде панели), сейчас LDAP использует lighttpd.
+Switching the backend takes effect on a container restart:
+`docker compose up -d` after editing `.env`. The service account password is
+passed via env (like `ADMIN_PASSWORD`) and is never printed to the log; the
+`.htpasswd` file keeps being created even with LDAP enabled and remains a
+working fallback if you remove the variables. lighttpd rejects an empty bind
+password outright (`allow-empty-pw = "disable"`); group membership via a
+`memberOf` filter is the standard way to grant access to a specific group
+only; the search runs under the service account, not under the user's login.
+An unreachable directory provides neither an auth bypass nor a web server
+crash: lighttpd closes the request (fail-closed; the log shows
+`ldap_sasl_bind_s(): Can't contact LDAP server`). `php-ldap` is installed in
+the image for the future (in case the panel code ever needs LDAP auth too);
+for now lighttpd handles LDAP itself.
 
-Проверка на живом каталоге: открыть `/mt-proxy/` и войти доменным логином
-из группы; в логе контейнера при старте появится строка
-`Admin UI auth backend: LDAP (...)`. Если каталог недоступен — lighttpd
-вернёт 401 на Basic Auth (fail-closed), а в логе будет ошибка ldap;
-проверьте досягаемость `MT_LDAP_URL` из контейнера и CA-сертификат. При
-ошибках TLS-хендшейка (самоподписанный серт контроллера) в логе будет
-`TLS: certificate verify failed` — либо задайте `MT_LDAP_CA_CERT`, либо,
-если CA недоступен, `MT_LDAP_TLS_REQCERT=never`.
+Checking against a live directory: open `/mt-proxy/` and log in with a
+domain account from the group; at container start the log will show the line
+`Admin UI auth backend: LDAP (...)`. If the directory is unreachable,
+lighttpd returns 401 for Basic Auth (fail-closed) and the log shows an ldap
+error; check that `MT_LDAP_URL` is reachable from the container and the CA
+certificate. On TLS handshake errors (a self-signed DC certificate) the log
+shows `TLS: certificate verify failed` — either set `MT_LDAP_CA_CERT`, or,
+if the CA is unavailable, `MT_LDAP_TLS_REQCERT=never`.
 
-## Отличия/дополнения к bare-metal установке
+## Differences from / additions to the bare-metal setup
 
-- **Два патча на этапе сборки** (см. `Dockerfile`): путь SQLite из env
-  (`MT_PROXY_DB_PATH`) и строка `WARMUP_URL="${SITE_URL}/..."` →
-  `WARMUP_URL="http://localhost/..."`, то есть self-call вместо `SITE_URL`
-  (это адрес для устройств, поверх него может стоять реверс-прокси). Сам
-  вызов прогрева уже передаёт wget `-O /dev/null`: без него wget сохранял
-  HTML-отчёт в файл `ros-warmup.php?token=...` внутри зеркала.
-  Остальное — код репозитория как есть.
-- **`.rsc` для устройств приготавливаются при старте контейнера**: подстановка
-  `SITE_URL`/`SERVER_IP` (см. раздел «Конфигурация») и `.md5` рядом с
-  **каждым** `.rsc` в зеркале (`BackupAndUpdate.md5` проверяет updater на
-  устройствах, остальные — заодно).
-- cron заменён на цикл с интервалом `SYNC_INTERVAL_HOURS` (по умолчанию 3 ч,
-  первый прогон через `SYNC_START_DELAY` секунд).
-- Логи скриптов (`logger`) перекладываются в stdout контейнера
-  (`busybox syslogd -O /dev/stdout`), PHP — тоже в stderr/stdout.
-  Логи самого lighttpd (errorlog и accesslog) идут через тот же syslog
-  (`server.errorlog-use-syslog` / `accesslog.use-syslog`), поэтому в
-  `docker logs` они с syslog-префиксом `<29>Nov 19 … lighttpd[…]: …`.
-  Это осознанно: lighttpd открывает лог-файлы уже ПОСЛЕ сброса привилегий
-  до `www-data`, а повторное открытие `/dev/stderr` (файл, который держит
-  supervisord) без прав роняло сервер в рестарт-цикл
-  (`opening errorlog '/dev/stderr' failed: Permission denied`). Сокет
-  `/dev/log` открывается один раз и переживает сброс; доступ `/healthz`
-  в accesslog по-прежнему не пишется.
-- supervisord сам остаётся root (`user = root` в `[supervisord]` — lighttpd
-  биндит :80 и сбрасывает привилегии самостоятельно, это штатный режим, а не
-  недосмотр), а его XML-RPC-сокет (`supervisorctl`) защищён парой
-  логин/пароль, которую entrypoint генерирует случайно на каждый старт и
-  вписывает в рендеренный `/etc/supervisor/supervisord.conf` — секрет не
-  запечён в образ; `supervisorctl status/restart …` работает без изменений,
-  так как читает тот же файл.
-- Синхронизация защищена общим локом (`SYNC_LOCK_FILE`): накладывающиеся
-  прогоны cron'а, контейнерного цикла и ручного `download_ros.sh` не
-  дерутся за маркеры и распаковку. Повторный прогон, пока идёт первый,
-  завершается с сообщением `Another synchronisation is already running`.
-- Веб-сервер один (lighttpd+FPM), автоопределение FPM/mod_php не нужно.
+- **Two build-time patches** (see `Dockerfile`): the SQLite path from env
+  (`MT_PROXY_DB_PATH`) and the `WARMUP_URL="${SITE_URL}/..."` line →
+  `WARMUP_URL="http://localhost/..."`, i.e. a self-call instead of
+  `SITE_URL` (that address is for devices; a reverse proxy may sit on top of
+  it). The warm-up call itself already passes wget `-O /dev/null`: without
+  it wget saved an HTML report into a `ros-warmup.php?token=...` file inside
+  the mirror. Everything else is the repository code as is.
+- **The device `.rsc` scripts are prepared at container start**:
+  `SITE_URL`/`SERVER_IP` substitution (see "Configuration") and an `.md5`
+  next to **every** `.rsc` in the mirror (`BackupAndUpdate.md5` is verified
+  by the updater on devices, the rest just come along).
+- cron is replaced by a loop with the `SYNC_INTERVAL_HOURS` interval
+  (3 hours by default, the first run after `SYNC_START_DELAY` seconds).
+- Script logs (`logger`) are relayed to the container's stdout
+  (`busybox syslogd -O /dev/stdout`), PHP goes to stderr/stdout as well.
+  lighttpd's own logs (errorlog and accesslog) go through the same syslog
+  (`server.errorlog-use-syslog` / `accesslog.use-syslog`), so in
+  `docker logs` they carry the syslog prefix `<29>Nov 19 … lighttpd[…]: …`.
+  This is deliberate: lighttpd opens its log files AFTER dropping privileges
+  to `www-data`, and re-opening `/dev/stderr` (the file supervisord holds)
+  without permissions used to knock the server into a restart loop
+  (`opening errorlog '/dev/stderr' failed: Permission denied`). The
+  `/dev/log` socket is opened once and survives the privilege drop;
+  `/healthz` accesses are still not written to the accesslog.
+- supervisord itself stays root (`user = root` in `[supervisord]` — lighttpd
+  binds :80 and drops privileges itself; that is the intended mode, not an
+  oversight), and its XML-RPC socket (`supervisorctl`) is protected by a
+  login/password pair that the entrypoint generates randomly at every start
+  and writes into the rendered `/etc/supervisor/supervisord.conf` — the
+  secret is not baked into the image; `supervisorctl status/restart …`
+  works unchanged, since it reads the same file.
+- Synchronization is guarded by a shared lock (`SYNC_LOCK_FILE`):
+  overlapping runs of cron, the container loop and a manual
+  `download_ros.sh` do not fight over markers and unpacking. A second run
+  while the first is in progress exits with the message
+  `Another synchronisation is already running`.
+- There is a single web server (lighttpd+FPM); the FPM/mod_php
+  auto-detection is not needed.
 
-## Полезные команды
+## Useful commands
 
 ```
-# одномоментный принудительный sync
+# one-shot forced sync
 docker compose exec -u www-data mirror /usr/local/bin/sync_mikrotik_repo.sh force
-# закачать конкретную старую версию
+# fetch a specific old version
 docker compose exec -u www-data mirror /usr/local/bin/download_ros.sh 6.49.17
-# прогрев кэша вручную (изнутри контейнера)
+# manual cache warm-up (from inside the container)
 docker compose exec mirror sh -c '. /usr/local/bin/config.sh; wget -qO- "http://localhost/routeros/ros-warmup.php?token=${WARMUP_TOKEN}"'
-# состояние
+# state
 docker compose exec mirror sh -c 'supervisorctl -s unix:///run/supervisor.sock status || true'
-# health контейнера (HEALTHCHECK из Dockerfile — GET /healthz)
+# container health (HEALTHCHECK from the Dockerfile — GET /healthz)
 docker compose ps        # STATUS: healthy
 ```
 
-## Ограничения контейнерной версии
+## Limitations of the containerized version
 
-- **Права на томе**: entrypoint отдаёт `/data/*` пользователю `www-data` только
-  для корневых каталогов (рекурсивный chown десятков гигабайт на старте —
-  зло). При восстановлении из бэкапа на bind-монтировании после переноса:
-  `docker compose exec mirror chown -R www-data:www-data /data`.
-- **Спецсимволы**: `WARMUP_TOKEN` попадает в `sed`-подстановку при
-  генерации конфигов, поэтому entrypoint проверяет его на старте:
-  разрешены буквы, цифры, `_`, `-` — что-либо другое останавливает контейнер
-  с явной ошибкой (fail-closed). Плейсхолдеры из `.env.example`
-  (`change-me-to-a-random-secret`, `CHANGE_ME`) проверку проходят, но дают
-  WARNING — подставьте свой случайный токен (`pwgen 20 1`).
-- **Нет TLS**: устройства ходят по HTTP (и `mode=http` на ROS 7) — как и в
-  базовом сценарии README. HTTPS — отдельный слой (reverse-proxy или
-  `certbot` в контейнер позже).
-- Порты: наружу торчит только 80; админка и device-эндпоинты не разделены по
-  хостам — защита как в README (Basic Auth + UA-гейт + token).
-- Обновление образа: `docker compose up -d --build` после
-  `git pull`; конфиги в томе останутся вашими. Если репозиторий поменял
-  `.rsc`-скрипты — они перетирут копию в зеркале (`install -C`), подстановка
-  хоста и все md5 будут пересобраны.
-- **Смена `SITE_URL` применяется на рестарте**: в образе `.rsc` лежат с
-  плейсхолдером, поэтому каждый старт переустанавливает копии в зеркало
-  (`install -C`) и подставляет текущий `SITE_URL`; md5 пересобираются
-  автоматически. Достаточно `docker compose up -d` после правки `.env`.
-  Обратная сторона: **ручные правки в `/data/routeros/*.rsc` не сохраняются**
-  — кастомизацию скриптов делайте в репозитории/источнике образа.
-  `dns.rsc`: `SERVER_IP` подставляется только если `SITE_URL` резолвится в
-  адрес (хост в статическом DNS MikroTik не работает, нужен именно IP).
-- Для very больших парков: `pm.max_children`, буферы — тюнинг на месте;
-  сам проект намеренно одномашинный.
+- **Volume permissions**: the entrypoint hands `/data/*` to `www-data` only
+  for the top-level directories (a recursive chown of tens of gigabytes at
+  startup is evil). When restoring from a backup on a bind mount after a
+  move: `docker compose exec mirror chown -R www-data:www-data /data`.
+- **Special characters**: `WARMUP_TOKEN` ends up in a `sed` substitution
+  during config generation, so the entrypoint validates it at start:
+  letters, digits, `_`, `-` are allowed — anything else stops the container
+  with an explicit error (fail-closed). The placeholders from `.env.example`
+  (`change-me-to-a-random-secret`, `CHANGE_ME`) pass the check but produce a
+  WARNING — substitute your own random token (`pwgen 20 1`).
+- **No TLS**: devices talk over HTTP (and `mode=http` on ROS 7) — same as
+  the base README scenario. HTTPS is a separate layer (a reverse proxy, or
+  `certbot` in the container later).
+- Ports: only 80 is exposed; the admin panel and the device endpoints are
+  not split across vhosts — the protection is the same as in the README
+  (Basic Auth + UA gate + token).
+- Image update: `docker compose up -d --build` after a `git pull`; the
+  configs in the volume stay yours. If the repository changed the `.rsc`
+  scripts, they will overwrite the copies in the mirror (`install -C`), the
+  host substitution and all md5 files are rebuilt.
+- **A `SITE_URL` change takes effect on restart**: the `.rsc` files in the
+  image carry placeholders, so every start re-installs the copies into the
+  mirror (`install -C`) and substitutes the current `SITE_URL`; the md5
+  files are rebuilt automatically. A `docker compose up -d` after editing
+  `.env` is enough. The flip side: **manual edits to `/data/routeros/*.rsc`
+  do not survive** — customize the scripts in the repository / image source
+  instead. `dns.rsc`: `SERVER_IP` is substituted only if `SITE_URL` resolves
+  to an address (a hostname does not work in MikroTik static DNS entries,
+  it must be an IP).
+- For very large fleets: `pm.max_children`, buffers — tune on site; the
+  project itself is deliberately single-machine.
