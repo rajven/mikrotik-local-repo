@@ -48,20 +48,15 @@ A three-layer solution for fleets of MikroTik devices without Internet access
 Full documentation (bare-metal installation, policy engine internals,
 synchronization details, logging, troubleshooting): [docs/](docs/).
 
-## 🚫 What this project does not do (by design)
+## 🚫 What This Project Does Not Do (By Design)
 
-The admin panel is an upgrade **policy gate**, not a fleet-management
-system. The project does not have — and will not have:
+The admin panel is an upgrade **policy gate**, not a fleet management system. The project does not have — and will not have:
 
-- an "install this specific ROS version" action — the panel can only
-  **allow or deny** an upgrade to a current latest version, the device still
-  decides when to ask;
-- update-channel selection;
-- automatic updates of the updater script on devices — the mirror never
-  initiates anything toward a device.
+- An "install this specific RouterOS version" action — the panel can only **allow or deny** upgrades to the latest available version. The device itself decides when to request an update.
+- Update channel selection.
+- Automatic updates of the updater script on devices — the mirror never initiates connections or actions towards devices.
 
-Everything else is done by the administrator manually, and that is
-deliberate.
+All other actions are performed manually by the administrator. This is intentional.
 
 ## 🚀 Quick start (Docker)
 
